@@ -10,18 +10,24 @@ import { nanoid } from 'nanoid';
 import { z } from 'zod';
 import { 
   TuningSettingsSchema, 
+  type TuningSettings,
   type RenderRequest,
   type RenderStatus,
   type Manifest,
 } from '@/lib/types/tuning';
+import { loadConfig } from '@/lib/styling';
 import { annotateTextToSSML } from '@/lib/styling/annotate';
+import { chunk, type TextChunk } from '@/lib/styling/chunker';
 import { makeChunks } from '@/lib/styling/segment';
+import { extractTextFromSSML } from '@/lib/styling/ssml';
+import { isExternalBreaksMode, wrapExternalBreaksSSML } from '@/lib/styling/external-breaks';
 
 import { 
   generateScriptHash, 
   generateSettingsHash, 
   generateRenderPath,
-  generateBlobUrl
+  generateBlobUrl,
+  generateChunkHash,
 } from '@/lib/utils/hash';
 
 /**
@@ -73,12 +79,41 @@ export async function startRender(input: StartRenderInput): Promise<StartRenderR
   console.log(`🚀 Starting render ${renderId}`);
   
   try {
-    // Generate content hashes for caching (used in request.json)
+  // Load shared config and detect processing path
+  const config = await loadConfig();
+  const externalBreaks = isExternalBreaksMode(rawScript);
+  console.log(
+    externalBreaks
+      ? '🔊 startRender: using external breaks path'
+      : '🎙️ startRender: using Angela V2 path'
+  );
+
+  // Generate content hashes for caching (used in request.json)
     const scriptHash = generateScriptHash(rawScript);
     const settingsHash = generateSettingsHash(settings);
     
     console.log(`📝 Hashes: script=${scriptHash.slice(0, 8)}..., settings=${settingsHash.slice(0, 8)}...`);
     
+  let ssmlOutput: string;
+  let manifestChunks: Manifest['chunks'];
+  let chunkWarnings: string[] = [];
+  let totalDuration = 0;
+  let ssmlTagCount = 0;
+  
+  if (externalBreaks) {
+    console.log('✂️ Chunking external SSML with preserved breaks...');
+    ssmlOutput = wrapExternalBreaksSSML(rawScript);
+    const textChunks = chunk(ssmlOutput, config, { preserveBreaks: true });
+    
+    if (textChunks.length === 0) {
+      throw new Error('No chunks generated from input text');
+    }
+    
+    manifestChunks = convertTextChunksToManifest(textChunks, settings);
+    totalDuration = textChunks.reduce((sum, chunk) => sum + chunk.estSeconds, 0);
+    ssmlTagCount = (ssmlOutput.match(/<[^>]+>/g) || []).length;
+    console.log(`📦 Generated ${manifestChunks.length} chunks (external breaks mode)`);
+  } else {
     // Step 1: Annotate text to SSML with diagnostics
     console.log('🎙️ Annotating text to SSML...');
     const annotationResult = await annotateTextToSSML(rawScript, settings);
@@ -92,6 +127,24 @@ export async function startRender(input: StartRenderInput): Promise<StartRenderR
     }
     
     console.log(`📦 Generated ${chunkingResult.chunks.length} chunks`);
+    ssmlOutput = annotationResult.ssml;
+    manifestChunks = chunkingResult.chunks.map(chunk => ({
+      ix: chunk.ix,
+      text: chunk.text,
+      ssml: chunk.ssml,
+      hash: chunk.hash,
+      blob: chunk.blob,
+    }));
+    chunkWarnings = [
+      ...(annotationResult.diagnostics.textStats.words === 0 ? ['Empty text content'] : []),
+      ...chunkingResult.warnings,
+    ];
+    totalDuration = chunkingResult.chunks.reduce(
+      (sum, chunk) => sum + chunk.estSeconds, 
+      0
+    );
+    ssmlTagCount = (annotationResult.ssml.match(/<[^>]+>/g) || []).length;
+  }
     
     // Step 3: Create request.json (immutable record)
     const request: RenderRequest = {
@@ -113,7 +166,7 @@ export async function startRender(input: StartRenderInput): Promise<StartRenderR
     // Step 4: Save SSML output
     await put(
       generateRenderPath(renderId, 'ssml.xml'),
-      annotationResult.ssml,
+      ssmlOutput,
       { 
         access: 'public',
         contentType: 'application/xml',
@@ -130,13 +183,7 @@ export async function startRender(input: StartRenderInput): Promise<StartRenderR
         overlapMs: settings.chunking.overlapMs,
         contextSentences: settings.chunking.contextSentences,
       },
-      chunks: chunkingResult.chunks.map(chunk => ({
-        ix: chunk.ix,
-        text: chunk.text,
-        ssml: chunk.ssml,
-        hash: chunk.hash,
-        blob: chunk.blob,
-      })),
+      chunks: manifestChunks,
     };
     
     const manifestPath = generateRenderPath(renderId, 'manifest.json');
@@ -164,13 +211,13 @@ export async function startRender(input: StartRenderInput): Promise<StartRenderR
     const initialStatus: RenderStatus = {
       state: 'queued',
       progress: {
-        total: chunkingResult.chunks.length,
+        total: manifestChunks.length,
         done: 0,
       },
       steps: [
         { name: 'ssml', ok: true },
         { name: 'chunk', ok: true },
-        { name: 'synthesize', ok: false, done: 0, total: chunkingResult.chunks.length },
+        { name: 'synthesize', ok: false, done: 0, total: manifestChunks.length },
       ],
       startedAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -182,14 +229,6 @@ export async function startRender(input: StartRenderInput): Promise<StartRenderR
       JSON.stringify(initialStatus, null, 2),
       { access: 'public', allowOverwrite: true }
     );
-    
-    // Calculate statistics
-    const totalDuration = chunkingResult.chunks.reduce(
-      (sum, chunk) => sum + chunk.estSeconds, 
-      0
-    );
-    
-    const ssmlTagCount = (annotationResult.ssml.match(/<[^>]+>/g) || []).length;
     
     console.log(`✅ Render ${renderId} initialized successfully`);
     
@@ -266,14 +305,11 @@ export async function startRender(input: StartRenderInput): Promise<StartRenderR
         settingsHash,
       },
       stats: {
-        chunks: chunkingResult.chunks.length,
+        chunks: manifestChunks.length,
         estimatedDuration: Math.round(totalDuration * 10) / 10,
         ssmlTags: ssmlTagCount,
       },
-      warnings: [
-        ...annotationResult.diagnostics.textStats.words === 0 ? ['Empty text content'] : [],
-        ...chunkingResult.warnings,
-      ],
+      warnings: chunkWarnings,
     };
     
   } catch (error) {
@@ -378,4 +414,20 @@ export async function updateRenderStatus(
     console.error(`Failed to update status for render ${renderId}:`, error);
     throw error;
   }
+}
+
+function convertTextChunksToManifest(
+  textChunks: TextChunk[],
+  settings: TuningSettings
+): Manifest['chunks'] {
+  return textChunks.map((chunk, ix) => {
+    const hash = generateChunkHash(chunk.body, settings.eleven);
+    return {
+      ix,
+      text: extractTextFromSSML(chunk.body),
+      ssml: chunk.body,
+      hash,
+      blob: `chunks/${ix}-${hash}.wav`,
+    };
+  });
 }

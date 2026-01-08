@@ -1,7 +1,10 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  /* config options here */
+  turbopack: {
+    // Explicitly pin root to this project to avoid lockfile auto-detection issues
+    root: __dirname,
+  },
 };
 
 export default nextConfig;

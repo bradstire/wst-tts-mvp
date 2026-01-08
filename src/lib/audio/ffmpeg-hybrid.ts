@@ -60,111 +60,35 @@ async function initializeFFmpeg(): Promise<boolean> {
 }
 
 /**
- * Stitch audio chunks with crossfade
- * Falls back to simple concatenation if FFmpeg is unavailable
+ * Stitch audio chunks sequentially with zero-added processing.
+ * Simply concatenates PCM buffers in order.
  */
-export async function acrossfadeJoin(
-  audioBuffers: Buffer[],
-  crossfadeMs: number,
-  sampleRate: number,
-  mono: boolean
-): Promise<Buffer> {
-  console.log(`🔗 Stitching ${audioBuffers.length} audio chunks with ${crossfadeMs}ms crossfade`);
-  
+export async function stitchSequential(audioBuffers: Buffer[]): Promise<Buffer> {
+  console.log(`🔗 Sequentially stitching ${audioBuffers.length} audio chunks (no crossfade)`);
+
   if (audioBuffers.length === 0) {
     throw new Error('No audio buffers provided for stitching');
   }
-  
+
   if (audioBuffers.length === 1) {
     console.log('📄 Single chunk, returning as-is');
     return audioBuffers[0];
   }
 
-  const hasFFmpeg = await initializeFFmpeg();
-  
-  if (!hasFFmpeg) {
-    console.log('⚠️ FFmpeg not available, using simple concatenation fallback');
-    return Buffer.concat(audioBuffers);
-  }
+  return Buffer.concat(audioBuffers);
+}
 
-  try {
-    console.log('🎵 Using FFmpeg for crossfade stitching...');
-    
-    // Create temporary directory
-    const tempDir = join(tmpdir(), `ffmpeg-${Date.now()}`);
-    await fs.mkdir(tempDir, { recursive: true });
-    
-    try {
-      // Write input files
-      const inputFiles: string[] = [];
-      for (let i = 0; i < audioBuffers.length; i++) {
-        const inputPath = join(tempDir, `input${i}.mp3`);
-        await fs.writeFile(inputPath, audioBuffers[i]);
-        inputFiles.push(inputPath);
-      }
-      
-      const outputPath = join(tempDir, 'output.mp3');
-      
-      // Build crossfade filter
-      const crossfadeSec = crossfadeMs / 1000;
-      let filterComplex = '';
-      
-      if (audioBuffers.length === 2) {
-        filterComplex = `[0:a][1:a]acrossfade=d=${crossfadeSec}:c1=tri:c2=tri[out]`;
-      } else {
-        // Chain multiple crossfades
-        let current = '[0:a]';
-        for (let i = 1; i < audioBuffers.length; i++) {
-          const next = `[${i}:a]`;
-          const output = i === audioBuffers.length - 1 ? '[out]' : `[tmp${i}]`;
-          filterComplex += `${current}${next}acrossfade=d=${crossfadeSec}:c1=tri:c2=tri${output};`;
-          current = `[tmp${i}]`;
-        }
-        filterComplex = filterComplex.slice(0, -1);
-      }
-      
-      // Execute FFmpeg
-      await new Promise<void>((resolve, reject) => {
-        const command = ffmpeg();
-        
-        // Add inputs
-        inputFiles.forEach(file => command.input(file));
-        
-        command
-          .complexFilter(filterComplex)
-          .outputOptions(['-map', '[out]'])
-          .audioFrequency(sampleRate)
-          .output(outputPath);
-          
-        if (mono) {
-          command.audioChannels(1);
-        }
-        
-        command
-          .on('end', () => resolve())
-          .on('error', (err) => reject(err))
-          .run();
-      });
-      
-      // Read output
-      const outputBuffer = await fs.readFile(outputPath);
-      console.log(`✅ FFmpeg crossfade completed, output size: ${outputBuffer.length} bytes`);
-      
-      return outputBuffer;
-      
-    } finally {
-      // Cleanup temp directory
-      try {
-        await fs.rm(tempDir, { recursive: true, force: true });
-      } catch (cleanupError) {
-        console.warn('⚠️ Failed to cleanup temp directory:', cleanupError);
-      }
-    }
-    
-  } catch (error) {
-    console.error('💥 FFmpeg crossfade failed, falling back to concatenation:', error);
-    return Buffer.concat(audioBuffers);
-  }
+/**
+ * Backwards-compatible wrapper for legacy crossfade import sites.
+ * Uses the new sequential stitcher under the hood.
+ */
+export async function acrossfadeJoin(
+  audioBuffers: Buffer[],
+  _crossfadeMs: number,
+  _sampleRate: number,
+  _mono: boolean
+): Promise<Buffer> {
+  return stitchSequential(audioBuffers);
 }
 
 /**

@@ -88,7 +88,7 @@ export async function GET(): Promise<NextResponse> {
     workflow: [
       '1. Load manifest and settings from blob storage',
       '2. Synthesize chunks with caching (check cache first)',
-      '3. Stitch chunks with crossfade transitions',
+      '3. Stitch chunks sequentially',
       '4. Apply mastering (EQ, compression, loudness)',
       '5. Generate diagnostics and analysis',
       '6. Update status to completed',

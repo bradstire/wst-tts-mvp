@@ -27,6 +27,15 @@ import {
 import { startRender, type StartRenderResult } from '@/app/actions/startRender';
 
 
+interface ChunkArtifact {
+  index: number;
+  hash: string;
+  url: string;
+  sizeBytes?: number;
+  durationSec?: number;
+  preview?: string;
+}
+
 interface RenderJob {
   renderId: string;
   status: RenderStatus;
@@ -34,7 +43,22 @@ interface RenderJob {
   finalUrl?: string;
   diagnostics?: Diagnostics;
   ssmlContent?: string;
+  chunks?: ChunkArtifact[];
 }
+
+const formatBytes = (bytes?: number): string => {
+  if (bytes === undefined) return '—';
+  if (bytes === 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let value = bytes;
+  let unitIndex = 0;
+  while (value >= 1024 && unitIndex < units.length - 1) {
+    value /= 1024;
+    unitIndex++;
+  }
+  const precision = unitIndex === 0 ? 0 : 1;
+  return `${value.toFixed(precision)} ${units[unitIndex]}`;
+};
 
 export default function V2Page() {
   const [script, setScript] = useState('');
@@ -67,7 +91,8 @@ export default function V2Page() {
             status: data,
             finalUrl: data.finalUrl,
             diagnostics: data.diagnostics,
-            ssmlContent: data.ssmlContent
+            ssmlContent: data.ssmlContent,
+            chunks: data.chunkUrls ?? prev.chunks,
           } : null);
 
           // If completed or failed, stop polling
@@ -265,10 +290,10 @@ export default function V2Page() {
         {/* Header */}
         <header className="text-center mb-12">
           <h1 className="text-5xl font-bold bg-gradient-to-r from-indigo-600 to-purple-600 bg-clip-text text-transparent mb-4">
-            White Soul Tarot v2.0
+            wst-tts-mvp
           </h1>
           <p className="text-xl text-gray-800 mb-2 font-medium">
-            Advanced TTS Pipeline with Content-Addressable Caching
+            Advanced TTS pipeline with content-addressable caching
           </p>
           <p className="text-sm text-gray-700">
             Blob-only architecture • Semantic chunking • Professional mastering
@@ -469,6 +494,44 @@ export default function V2Page() {
                 >
                   Your browser does not support the audio element.
                 </audio>
+
+                {currentJob.chunks?.length ? (
+                  <div className="mt-6">
+                    <h4 className="font-medium text-gray-800 mb-3 flex items-center space-x-2">
+                      <Zap size={18} className="text-purple-500" />
+                      <span>Individual Sections</span>
+                    </h4>
+                    <div className="space-y-4">
+                      {currentJob.chunks.map(chunk => (
+                        <div key={`${chunk.hash}-${chunk.index}`} className="border border-gray-200 rounded-lg p-4">
+                          <div className="flex items-center justify-between mb-3">
+                            <div>
+                              <p className="font-semibold text-gray-900">Section {chunk.index + 1}</p>
+                              <p className="text-sm text-gray-600">
+                                {chunk.durationSec ? `${chunk.durationSec.toFixed(1)}s` : '—'}
+                                {chunk.sizeBytes ? ` · ${formatBytes(chunk.sizeBytes)}` : ''}
+                              </p>
+                            </div>
+                            <a
+                              href={chunk.url}
+                              download={`render-${currentJob.renderId}-section-${chunk.index + 1}.wav`}
+                              className="inline-flex items-center space-x-2 px-3 py-2 bg-indigo-50 text-indigo-700 rounded-lg text-sm font-medium hover:bg-indigo-100 transition-colors"
+                            >
+                              <Download size={16} />
+                              <span>Download</span>
+                            </a>
+                          </div>
+                          <audio controls src={chunk.url} className="w-full" />
+                          {chunk.preview && (
+                            <p className="text-xs text-gray-500 mt-2">
+                              Preview: {chunk.preview}
+                            </p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
 
                 {/* Diagnostics */}
                 {currentJob.diagnostics && (

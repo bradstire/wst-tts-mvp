@@ -25,6 +25,15 @@ import {
 } from '@/lib/types/tuning';
 import { startRender, type StartRenderResult } from '@/app/actions/startRender';
 
+interface ChunkArtifact {
+  index: number;
+  hash: string;
+  url: string;
+  sizeBytes?: number;
+  durationSec?: number;
+  preview?: string;
+}
+
 interface RenderJob {
   renderId: string;
   status: RenderStatus;
@@ -32,7 +41,22 @@ interface RenderJob {
   finalUrl?: string;
   diagnostics?: Diagnostics;
   ssmlContent?: string;
+  chunks?: ChunkArtifact[];
 }
+
+const formatBytes = (bytes?: number): string => {
+  if (bytes === undefined) return '—';
+  if (bytes === 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let value = bytes;
+  let unitIndex = 0;
+  while (value >= 1024 && unitIndex < units.length - 1) {
+    value /= 1024;
+    unitIndex++;
+  }
+  const precision = unitIndex === 0 ? 0 : 1;
+  return `${value.toFixed(precision)} ${units[unitIndex]}`;
+};
 
 export default function TercelPage() {
   const [script, setScript] = useState('');
@@ -68,15 +92,20 @@ export default function TercelPage() {
           throw new Error(`HTTP ${response.status}`);
         }
 
-        const status: RenderStatus = await response.json();
+        const data = await response.json();
+        const status: RenderStatus = data;
         console.log('📊 Status update:', status);
         
-        setCurrentJob(prev => prev ? { ...prev, status } : null);
+        setCurrentJob(prev => prev ? { 
+          ...prev, 
+          status,
+          finalUrl: data.finalUrl ?? prev.finalUrl,
+          chunks: data.chunkUrls ?? prev.chunks,
+        } : null);
 
         // Handle completion
         if (status.state === 'done' && status.finalUrl) {
           console.log('✅ Job completed with final URL:', status.finalUrl);
-          setCurrentJob(prev => prev ? { ...prev, finalUrl: status.finalUrl } : null);
           setIsProcessing(false);
         } else if (status.state === 'failed') {
           console.log('❌ Job failed:', status.error);
@@ -406,6 +435,38 @@ export default function TercelPage() {
                         </a>
                       </div>
                     )}
+
+                    {currentJob.chunks?.length ? (
+                      <div className="mt-6 space-y-3">
+                        <h4 className="text-yellow-300 font-bold font-mono text-sm tracking-widest">
+                          INDIVIDUAL SECTIONS
+                        </h4>
+                        {currentJob.chunks.map(chunk => (
+                          <div key={`${chunk.hash}-${chunk.index}`} className="border border-yellow-500/60 rounded-lg p-3 bg-black/40">
+                            <div className="flex items-center justify-between text-xs font-mono text-yellow-200 mb-2">
+                              <span>PART {chunk.index + 1}</span>
+                              <span>
+                                {chunk.durationSec ? `${chunk.durationSec.toFixed(1)}s` : '—'} · {formatBytes(chunk.sizeBytes)}
+                              </span>
+                            </div>
+                            <audio controls src={chunk.url} className="w-full mb-2" />
+                            <a
+                              href={chunk.url}
+                              download={`render-${currentJob.renderId}-part-${chunk.index + 1}.wav`}
+                              className="inline-flex items-center gap-2 px-3 py-2 bg-gradient-to-r from-yellow-600 to-orange-600 text-white rounded font-bold text-xs tracking-widest border border-yellow-300 hover:from-yellow-500 hover:to-orange-500 transition-all"
+                            >
+                              <Download size={14} />
+                              <span>DOWNLOAD PART</span>
+                            </a>
+                            {chunk.preview && (
+                              <p className="text-[11px] text-cyan-200 mt-2 font-mono">
+                                PREVIEW: {chunk.preview}
+                              </p>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
                   </div>
                 )}
               </div>

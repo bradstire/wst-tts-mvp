@@ -15,13 +15,21 @@ export interface TextChunk {
   charCount: number;
 }
 
+export interface ChunkOptions {
+  /**
+   * When true, chunk boundaries will not add guardrail pauses or macros.
+   * Useful for pipelines that must preserve caller-provided <break> tags.
+   */
+  preserveBreaks?: boolean;
+}
+
 /**
  * Splits text into chunks optimized for TTS synthesis
  * @param {string} processedText - Text with macros applied
  * @param {VoiceConfig} config - Voice configuration with chunking rules
  * @returns {TextChunk[]} Array of text chunks ready for synthesis
  */
-export function chunk(processedText: string, config: VoiceConfig): TextChunk[] {
+export function chunk(processedText: string, config: VoiceConfig, options: ChunkOptions = {}): TextChunk[] {
   if (!processedText?.trim()) {
     return [];
   }
@@ -33,6 +41,7 @@ export function chunk(processedText: string, config: VoiceConfig): TextChunk[] {
   });
 
   const chunks: TextChunk[] = [];
+  const preserveBreaks = options.preserveBreaks === true;
   
   // NEW: Use paragraph-based chunking for more natural segments
   const naturalSegments = segmentNaturally(processedText);
@@ -66,9 +75,9 @@ export function chunk(processedText: string, config: VoiceConfig): TextChunk[] {
     
     if ((exceedsTime || exceedsChars) && currentChunk && meetsMinimum) {
       // Finalize current chunk
-      const finalChunk = finalizeChunk(currentChunk, config);
+      const finalChunk = preserveBreaks ? currentChunk : finalizeChunk(currentChunk, config);
       // Process chunk boundary for seamless transitions
-      const processedChunk = processChunkBoundary(finalChunk, config, false);
+      const processedChunk = preserveBreaks ? finalChunk : processChunkBoundary(finalChunk, config, false);
       const finalCharCount = config.emphasis.use_ssml ? 
         getSSMLContentLength(processedChunk) : 
         processedChunk.replace(/<[^>]+>/g, '').length;
@@ -90,9 +99,9 @@ export function chunk(processedText: string, config: VoiceConfig): TextChunk[] {
 
   // Add the final chunk if there's remaining content
   if (currentChunk.trim()) {
-    const finalChunk = finalizeChunk(currentChunk, config);
+    const finalChunk = preserveBreaks ? currentChunk : finalizeChunk(currentChunk, config);
     // Process final chunk boundary (isLastChunk = true, no boundary pause)
-    const processedChunk = processChunkBoundary(finalChunk, config, true);
+    const processedChunk = preserveBreaks ? finalChunk : processChunkBoundary(finalChunk, config, true);
     const finalCharCount = config.emphasis.use_ssml ? 
       getSSMLContentLength(processedChunk) : 
       processedChunk.replace(/<[^>]+>/g, '').length;

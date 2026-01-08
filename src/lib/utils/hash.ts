@@ -102,9 +102,10 @@ export function generateRenderPath(renderId: string, artifact: string): string {
 export function generateRenderChunkPath(
   renderId: string,
   chunkIndex: number,
-  chunkHash: string
+  chunkHash: string,
+  extension: string = 'wav'
 ): string {
-  return `tts/renders/${renderId}/chunks/${chunkIndex}-${chunkHash}.wav`;
+  return `tts/renders/${renderId}/chunks/${chunkIndex}-${chunkHash}.${extension}`;
 }
 
 /**

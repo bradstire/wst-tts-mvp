@@ -14,6 +14,7 @@ export const TuningSettingsSchema = z.object({
     similarityBoost: z.number().min(0).max(1),
     style: z.number().min(0).max(1),
     speakerBoost: z.boolean(),
+    model: z.enum(['eleven_multilingual_v2', 'eleven_v3']).default('eleven_multilingual_v2'),
   }),
   ssml: z.object({
     tagDensityMaxPer10Words: z.number().min(0).max(5),
@@ -166,6 +167,7 @@ export const DEFAULT_TUNING_SETTINGS: TuningSettings = {
     similarityBoost: 0.85,
     style: 0.22,
     speakerBoost: true,
+    model: 'eleven_multilingual_v2',
   },
   ssml: {
     tagDensityMaxPer10Words: 1,

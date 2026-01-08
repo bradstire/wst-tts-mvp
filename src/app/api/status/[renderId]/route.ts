@@ -40,6 +40,7 @@ export async function GET(
       let diagnostics = null;
       let finalUrl = null;
       let ssmlContent = null;
+      let chunkUrls = null;
 
       if (status.state === 'done') {
         try {
@@ -77,6 +78,16 @@ export async function GET(
         } catch {
           console.warn('Could not load SSML content');
         }
+        // Try to get chunk artifact list
+        try {
+          const chunkListUrl = generateBlobUrl(generateRenderPath(renderId, 'chunks.json'));
+          const chunkListResponse = await fetch(chunkListUrl);
+          if (chunkListResponse.ok) {
+            chunkUrls = await chunkListResponse.json();
+          }
+        } catch {
+          console.warn('Could not load chunk artifact list');
+        }
       }
 
       return NextResponse.json({
@@ -84,6 +95,7 @@ export async function GET(
         diagnostics,
         finalUrl,
         ssmlContent,
+        chunkUrls,
       });
 
     } catch {

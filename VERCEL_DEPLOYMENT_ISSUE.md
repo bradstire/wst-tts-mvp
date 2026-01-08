@@ -114,7 +114,7 @@ Should see logs like:
 - **Purpose**: Core audio synthesis and processing logic
 - **Key Functions**: 
   - `synthesizeChunks()` - Calls ElevenLabs API for each text chunk
-  - `acrossfadeJoin()` - Stitches audio chunks together
+  - `stitchSequential()` - Stitches audio chunks sequentially
   - `masterAndEncode()` - Applies FFmpeg audio mastering
 - **Status**: ❌ **HANGS** at ElevenLabs API calls
 - **Recent Changes**: 
@@ -137,7 +137,7 @@ Should see logs like:
 ### **4. FFmpeg Processing: `/src/lib/audio/ffmpeg-hybrid.ts`**
 - **Purpose**: Audio stitching, mastering, and encoding
 - **Key Functions**: 
-  - `acrossfadeJoin()` - Stitch audio chunks with crossfades
+  - `stitchSequential()` - Stitch audio chunks sequentially
   - `masterAndEncode()` - Apply audio filters and encoding
 - **Status**: ✅ Working (when it gets audio data)
 - **Recent Changes**: 

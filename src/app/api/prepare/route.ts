@@ -14,6 +14,7 @@ import {
   chunk,
   type VoiceConfig,
 } from '@/lib/styling';
+import { wrapExternalBreaksSSML } from '@/lib/styling/external-breaks';
 import { saveManifest } from '@/lib/store';
 
 /**
@@ -23,7 +24,7 @@ const PrepareRequestSchema = z.object({
   text: z.string().min(1, 'Text is required'),
   output: z.enum(['ssml', 'text']).default('text'),
   preset: z.string().default('angela'),
-  processingMode: z.enum(['angela_v2']).optional().default('angela_v2'), // V2 SSML processing only
+  processingMode: z.enum(['angela_v2', 'external_breaks']).optional().default('angela_v2'),
 });
 
 
@@ -59,7 +60,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     // Load voice configuration
     const config = await loadConfig();
 
-    // Angela V2 SSML Processing - Only supported mode
+    if (processingMode === 'external_breaks') {
+      console.log('🎛️ Using External Breaks processing mode');
+      return await processExternalBreaksMode(text, config);
+    }
+
     console.log('🎙️ Using Angela V2 SSML Processing Mode');
     return await processAngelaV2Mode(text, config);
 
@@ -257,3 +262,65 @@ async function processAngelaV2Mode(text: string, config: VoiceConfig) {
     );
   }
 }
+
+
+/**
+ * External breaks mode - trusts caller-provided timing and SSML.
+ * No conversational rewrites, macros, or break adjustments.
+ */
+async function processExternalBreaksMode(text: string, config: VoiceConfig) {
+  try {
+    console.log('🧭 External Breaks Pipeline - Preserving caller-provided pacing');
+    console.log('📝 Input text:', text.substring(0, 100) + '...');
+
+    const finalOutput = wrapExternalBreaksSSML(text);
+    const chunks = chunk(finalOutput, config, { preserveBreaks: true });
+    console.log(`📦 External breaks chunks created: ${chunks.length}`);
+
+    const spokenText = finalOutput.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    const stats = {
+      words: spokenText ? spokenText.split(/\s+/).length : 0,
+      sentences: spokenText ? spokenText.split(/[.!?]+/).filter(Boolean).length : 0,
+      chunks: chunks.length,
+      preservedBreakTags: (finalOutput.match(/<break\b[^>]*>/gi) || []).length,
+    };
+
+    const manifestId = await saveManifest(chunks, {
+      report: {
+        warnings: [],
+        bans: [],
+        stats,
+      },
+      configVersion: 'external_breaks_v1',
+      originalText: text,
+    });
+
+    return NextResponse.json({
+      manifestId,
+      chunks,
+      report: {
+        warnings: [],
+        bans: [],
+        stats,
+      },
+      processing: {
+        originalText: text,
+        conversational: text,
+        withMacros: text,
+        finalOutput,
+        pipeline: [
+          { step: 'external_breaks', description: 'Wrapped caller text with <speak> only if needed, preserving existing <break> tags' },
+          { step: 'chunking', description: 'Split into synthesis chunks without altering timing tags' },
+        ],
+      },
+    });
+  } catch (error) {
+    console.error('Error in External Breaks processing:', error);
+    return NextResponse.json(
+      { error: `External breaks processing failed: ${error instanceof Error ? error.message : 'Unknown error'}` },
+      { status: 500 }
+    );
+  }
+}
+
+ 

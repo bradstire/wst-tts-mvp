@@ -239,6 +239,16 @@ export default function TuningPanel({
               <div className="p-4 border-t border-gray-200 bg-gray-50">
                 {section.id === 'voice' && (
                   <div className="space-y-4">
+                    <SelectControl
+                      label="Model"
+                      value={settings.eleven.model ?? 'eleven_multilingual_v2'}
+                      options={[
+                        { value: 'eleven_multilingual_v2', label: 'Eleven Multilingual v2' },
+                        { value: 'eleven_v3', label: 'Eleven V3' },
+                      ]}
+                      path={['eleven', 'model']}
+                      description="Choose which ElevenLabs model to use"
+                    />
                     <SliderControl
                       label="Stability"
                       value={settings.eleven.stability}
@@ -392,16 +402,6 @@ export default function TuningPanel({
 
                 {section.id === 'stitching' && (
                   <div className="space-y-4">
-                    <SliderControl
-                      label="Crossfade Duration"
-                      value={settings.stitching.crossfadeMs}
-                      min={0}
-                      max={500}
-                      step={10}
-                      path={['stitching', 'crossfadeMs']}
-                      unit="ms"
-                      description="Crossfade between chunks"
-                    />
                     <SelectControl
                       label="Sample Rate"
                       value={settings.stitching.sampleRate}

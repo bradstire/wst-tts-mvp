@@ -1,7 +1,7 @@
 {
-  "name": "white-soul-tarot",
+  "name": "wst-tts-mvp",
   "version": "0.1.0",
-  "description": "White Soul Tarot - Script to Styled Voice using ElevenLabs TTS",
+  "description": "wst-tts-mvp — local long-form TTS harness using ElevenLabs v2",
   "private": true,
   "scripts": {
     "dev": "next dev --turbopack",
