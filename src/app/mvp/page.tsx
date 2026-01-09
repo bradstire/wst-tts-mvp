@@ -1,7 +1,8 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { DEFAULT_CHUNKING, buildChunks, isAsciiOnly, type ChunkPreview } from "@/lib/mvp/chunker";
+import { DEFAULT_CHUNKING, buildChunks, isAsciiOnly } from "@/lib/mvp/chunker";
+import type { ChunkPreview } from "@/lib/mvp/types";
 import { sanitizeAscii, type AsciiSanitizeReport } from "@/lib/mvp/sanitizeAscii";
 
 const LOCKED_VOICE = {

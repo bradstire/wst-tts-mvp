@@ -84,10 +84,9 @@ export async function stitchSequential(audioBuffers: Buffer[]): Promise<Buffer> 
  */
 export async function acrossfadeJoin(
   audioBuffers: Buffer[],
-  _crossfadeMs: number,
-  _sampleRate: number,
-  _mono: boolean
+  ..._rest: unknown[]
 ): Promise<Buffer> {
+  void _rest;
   return stitchSequential(audioBuffers);
 }
 

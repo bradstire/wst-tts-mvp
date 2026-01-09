@@ -93,6 +93,7 @@ export async function runBatchPipeline(options: BatchPipelineOptions): Promise<B
     similarityBoost: config.voice.settings.similarity_boost,
     style: config.voice.settings.style,
     speakerBoost: config.voice.settings.speaker_boost,
+    model: (modelId as TuningSettings['eleven']['model']) || 'eleven_v3',
   };
 
   const batches = splitTextIntoBatches(options.inputText, batchCharLimit);
