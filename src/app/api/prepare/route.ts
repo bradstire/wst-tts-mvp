@@ -283,6 +283,8 @@ async function processExternalBreaksMode(text: string, config: VoiceConfig) {
       sentences: spokenText ? spokenText.split(/[.!?]+/).filter(Boolean).length : 0,
       chunks: chunks.length,
       preservedBreakTags: (finalOutput.match(/<break\b[^>]*>/gi) || []).length,
+    groupAddressRatio: 0,
+    consecutiveGroupAddress: 0,
     };
 
     const manifestId = await saveManifest(chunks, {

@@ -189,7 +189,7 @@ async function synthesizeAndPersistChunk(
         elapsedMs: result.elapsedMs,
         retryCount: attempt,
         error: undefined,
-        kind: "synthesized",
+        kind: "synthesized" as const,
         synthesized: true,
         requestPayload: result.payloadSnapshot,
         boundary: chunk.boundary ?? boundaryDiagnostics(chunk.text),
@@ -247,7 +247,7 @@ export async function generateRun(params: GenerateParams & { rawStats?: { chars:
     const chunk = snapshot.chunks[i];
     const pipelineIndex = i;
     const previewIndex = pipelineIndex + 1;
-    const rawForLog = chunk.text ?? (chunk as any).payloadText ?? "";
+    const rawForLog = chunk.text ?? chunk.payloadText ?? "";
     const norm = String(rawForLog).trim().replace(/\s+/g, " ");
     const head = norm.slice(0, 40);
     const tail = norm.slice(-40);
@@ -256,7 +256,7 @@ export async function generateRun(params: GenerateParams & { rawStats?: { chars:
     console.log("MVP_CHUNK_CLASSIFY::", {
       pipelineIndex,
       previewIndex,
-      reason: (chunk as any).splitReason ?? (chunk as any).reason,
+      reason: chunk.splitReason,
       isBreakToken,
       head,
       tail,
