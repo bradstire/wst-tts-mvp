@@ -10,7 +10,8 @@ export const LOCKED_VOICE_SETTINGS = {
   use_speaker_boost: false,
 };
 
-export const DEFAULT_MODEL: MVPSettings["model"] = "eleven_multilingual_v2";
+export const DEFAULT_MODEL: MVPSettings["model"] =
+  (process.env.MVP_ELEVENLABS_MODEL as MVPSettings["model"]) || "eleven_v3";
 
 export function generateRunId(): string {
   const ts = new Date().toISOString().replace(/[:.]/g, "-");
@@ -32,7 +33,6 @@ export function buildDefaultSettings(
     model: overrides?.model || DEFAULT_MODEL,
     voiceId,
     chunking: { ...DEFAULT_CHUNKING, ...(overrides?.chunking || {}) },
-    requestStitching: overrides?.requestStitching ?? true,
     enforceTerminalPunctuation: overrides?.enforceTerminalPunctuation ?? false,
     breakStyle: overrides?.breakStyle || "keep",
   };

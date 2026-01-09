@@ -2,7 +2,8 @@ import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { RunSnapshot } from "./types";
 
-export const RUNS_ROOT = path.join(process.cwd(), "runs");
+export const RUNS_ROOT =
+  process.env.MVP_RUNS_DIR ?? (process.env.VERCEL ? "/tmp/runs" : path.join(process.cwd(), "runs"));
 
 export function runPath(runId: string, ...parts: string[]): string {
   return path.join(RUNS_ROOT, runId, ...parts);

@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { DEFAULT_CHUNKING, buildChunks, isAsciiOnly, type ChunkPreview } from "@/lib/mvp/chunker";
+import { sanitizeAscii, type AsciiSanitizeReport } from "@/lib/mvp/sanitizeAscii";
 
 const LOCKED_VOICE = {
   stability: 0.55,
@@ -10,7 +11,7 @@ const LOCKED_VOICE = {
   use_speaker_boost: false,
 };
 
-type ModelOption = "eleven_multilingual_v2" | "eleven_turbo_v2";
+type ModelOption = "eleven_multilingual_v2" | "eleven_turbo_v2" | "eleven_v3";
 
 export default function MVPPage() {
   const [text, setText] = useState("");
@@ -18,35 +19,55 @@ export default function MVPPage() {
   const [error, setError] = useState<string | null>(null);
   const [runLink, setRunLink] = useState<string | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
-  const [model, setModel] = useState<ModelOption>("eleven_multilingual_v2");
-  const [requestStitching, setRequestStitching] = useState(true);
+  const [model, setModel] = useState<ModelOption>("eleven_v3");
   const [enforcePunctuation, setEnforcePunctuation] = useState(false);
   const [stripBreakPeriod, setStripBreakPeriod] = useState(false);
   const [previewMeta, setPreviewMeta] = useState({ paragraphs: 0, breaks: 0 });
+  const [rawParagraphs, setRawParagraphs] = useState(0);
+  const [sanitizedParagraphs, setSanitizedParagraphs] = useState(0);
+  const [sanitizedText, setSanitizedText] = useState("");
+  const [sanitizeReport, setSanitizeReport] = useState<AsciiSanitizeReport>({
+    changed: false,
+    totalReplacements: 0,
+    perChar: [],
+    removedUnknown: [],
+  });
 
   const stats = useMemo(() => {
     return {
-      chars: text.length,
+      chars: sanitizedText.length,
       chunks: chunks.length,
       paragraphs: previewMeta.paragraphs,
     };
-  }, [text.length, chunks, previewMeta]);
+  }, [sanitizedText.length, chunks, previewMeta]);
 
-  const handleFile = async (file: File) => {
-    const content = await file.text();
-    setText(content);
+  const applySanitizeAndPreview = (raw: string) => {
+    const sanitized = sanitizeAscii(raw);
+    setText(raw);
+    setSanitizedText(sanitized.text);
+    setSanitizeReport(sanitized.report);
+    const rawParas = raw.split(/\n\s*\n+/).filter(Boolean).length;
+    setRawParagraphs(rawParas);
     setRunLink(null);
 
-    if (!isAsciiOnly(content)) {
+    if (!isAsciiOnly(sanitized.text)) {
       setError("ASCII-only input required");
       setChunks([]);
+      setPreviewMeta({ paragraphs: 0, breaks: 0 });
+      setSanitizedParagraphs(0);
       return;
     }
 
-    const result = buildChunks(content, { chunking: DEFAULT_CHUNKING });
+    const result = buildChunks(sanitized.text, { chunking: DEFAULT_CHUNKING });
     setChunks(result.chunks);
     setPreviewMeta({ paragraphs: result.paragraphs, breaks: result.breaks });
+    setSanitizedParagraphs(result.paragraphs);
     setError(null);
+  };
+
+  const handleFile = async (file: File) => {
+    const content = await file.text();
+    applySanitizeAndPreview(content);
   };
 
   const handleGenerate = async () => {
@@ -54,8 +75,8 @@ export default function MVPPage() {
       setError("Please upload a .txt script first");
       return;
     }
-    if (!isAsciiOnly(text)) {
-      setError("ASCII-only input required");
+    if (!isAsciiOnly(sanitizedText)) {
+      setError("ASCII-only input required (after sanitization)");
       return;
     }
 
@@ -64,13 +85,20 @@ export default function MVPPage() {
     setRunLink(null);
 
     try {
+      console.log("[mvp] generate payload", {
+        rawLength: text.length,
+        sanitizedLength: sanitizedText.length,
+        rawParagraphs,
+        sanitizedParagraphs,
+      });
       const response = await fetch("/api/mvp/generate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          text,
+          rawText: text,
+          clientSanitizedText: sanitizedText,
+          text: sanitizedText,
           model,
-          requestStitching,
           enforceTerminalPunctuation: enforcePunctuation,
           breakStyle: stripBreakPeriod ? "strip_terminal_before_break" : "keep",
           chunkTexts: chunks.map((c) => c.text),
@@ -124,16 +152,22 @@ export default function MVPPage() {
             <textarea
               value={text}
               onChange={(e) => {
-                setText(e.target.value);
-                setRunLink(null);
-                if (e.target.value) {
-                  const result = buildChunks(e.target.value, { chunking: DEFAULT_CHUNKING });
-                  setChunks(result.chunks);
-                  setPreviewMeta({ paragraphs: result.paragraphs, breaks: result.breaks });
-                  setError(isAsciiOnly(e.target.value) ? null : "ASCII-only input required");
+                const val = e.target.value;
+                if (val) {
+                  applySanitizeAndPreview(val);
                 } else {
+                  setText("");
+                  setSanitizedText("");
+                  setSanitizeReport({
+                    changed: false,
+                    totalReplacements: 0,
+                    perChar: [],
+                    removedUnknown: [],
+                  });
                   setChunks([]);
                   setPreviewMeta({ paragraphs: 0, breaks: 0 });
+                  setRunLink(null);
+                  setError(null);
                 }
               }}
               placeholder="Or paste your script here..."
@@ -153,26 +187,22 @@ export default function MVPPage() {
               <p className="text-sm text-slate-600">Visible, not editable</p>
             </div>
             <div className="text-sm space-y-2">
-              <p><strong>Voice settings:</strong> stability {LOCKED_VOICE.stability}, similarity {LOCKED_VOICE.similarity_boost}, style {LOCKED_VOICE.style}, speaker_boost {String(LOCKED_VOICE.use_speaker_boost)}</p>
+                      <p><strong>Voice settings:</strong> stability {LOCKED_VOICE.stability} (v3 quantizes to 0/0.5/1), similarity {LOCKED_VOICE.similarity_boost}, style {LOCKED_VOICE.style}, speaker_boost {String(LOCKED_VOICE.use_speaker_boost)}</p>
               <p><strong>Chunking:</strong> target {DEFAULT_CHUNKING.target}, min {DEFAULT_CHUNKING.min}, max {DEFAULT_CHUNKING.max}, lookback {DEFAULT_CHUNKING.lookback}, break {DEFAULT_CHUNKING.breakSeconds}s</p>
             </div>
             <div className="space-y-2 text-sm">
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={model === "eleven_turbo_v2"}
-                  onChange={(e) => setModel(e.target.checked ? "eleven_turbo_v2" : "eleven_multilingual_v2")}
-                />
-                <span>Use eleven_turbo_v2 (default is eleven_multilingual_v2)</span>
-              </label>
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={requestStitching}
-                  onChange={(e) => setRequestStitching(e.target.checked)}
-                />
-                <span>Request stitching (pass last 3 request IDs)</span>
-              </label>
+                      <label className="flex items-center gap-2">
+                        <span>Model:</span>
+                        <select
+                          value={model}
+                          onChange={(e) => setModel(e.target.value as ModelOption)}
+                          className="border border-slate-300 rounded px-2 py-1"
+                        >
+                          <option value="eleven_v3">eleven_v3 (default)</option>
+                          <option value="eleven_multilingual_v2">eleven_multilingual_v2</option>
+                          <option value="eleven_turbo_v2">eleven_turbo_v2</option>
+                        </select>
+                      </label>
               <label className="flex items-center gap-2">
                 <input
                   type="checkbox"
@@ -220,7 +250,16 @@ export default function MVPPage() {
               <h2 className="text-xl font-semibold">C) Chunk preview</h2>
               <p className="text-sm text-slate-600">Index · chars · reason · preview · contains break</p>
             </div>
-            <span className="text-sm text-slate-600">Total chunks: {chunks.length}</span>
+            <div className="text-sm text-slate-600 text-right">
+              <div>Total chunks: {chunks.length}</div>
+              <div>Sanitized to ASCII: {sanitizeReport.changed ? "Yes" : "No"}</div>
+              <div>Replacements: {sanitizeReport.totalReplacements}</div>
+              <div>Raw paragraphs: {rawParagraphs}</div>
+              <div>Sanitized paragraphs: {sanitizedParagraphs}</div>
+              {rawParagraphs !== sanitizedParagraphs && (
+                <div className="text-red-600">Warning: Your copy/paste lost blank lines. Paste from the source file to preserve formatting.</div>
+              )}
+            </div>
           </div>
           <div className="overflow-auto border border-slate-200 rounded-lg">
             <table className="min-w-full text-sm">

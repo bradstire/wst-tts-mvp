@@ -1,6 +1,7 @@
 import path from "node:path";
+import fs from "node:fs";
 import { BREAK_MARKER } from "./types";
-import { buildChunkSSML, buildChunks } from "./chunker";
+import { buildChunks } from "./chunker";
 import { concatMp3Files, renderSilenceMp3 } from "./audio";
 import {
   ensureRunFolders,
@@ -12,13 +13,56 @@ import {
   writeRunJson,
 } from "./storage";
 import type { MVPSettings, RunSnapshot } from "./types";
+import type { AsciiSanitizeReport } from "./sanitizeAscii";
 import { buildDefaultSettings, generateRunId, hashVoiceId } from "./utils";
 import { synthesizeChunkSSML } from "./elevenlabs";
+import { setTimeout as delay } from "node:timers/promises";
+
+const ttsDelayMs = Number(process.env.MVP_TTS_DELAY_MS ?? "0") || 0;
+const ENV_FORCE_NO_CONTEXT = process.env.MVP_FORCE_NO_CONTEXT === "1";
+const FORCE_NO_CONTEXT = ENV_FORCE_NO_CONTEXT;
+
+function boundaryDiagnostics(text: string) {
+  const trimmedStart = text.trimStart();
+  const trimmedEnd = text.trimEnd();
+  const first20 = text.slice(0, 20);
+  const last20 = text.slice(-20);
+  const startsWithPunct = /^[\.\?!,;:]/.test(trimmedStart);
+  const endsWithTerminalPunct = /[\.!\?]["']?$/.test(trimmedEnd);
+  const firstWordMatch = trimmedStart.match(/^([A-Za-z']+)/);
+  const firstWord = firstWordMatch ? firstWordMatch[1].toLowerCase() : "";
+  const connectorWords = new Set(["and", "but", "so", "okay", "ok", "however", "then", "also", "or", "yet"]);
+  const startsWithConnectorWord = connectorWords.has(firstWord);
+
+  return {
+    first20,
+    last20,
+    startsWithPunct,
+    endsWithTerminalPunct,
+    startsWithConnectorWord,
+  };
+}
+
+function sanitizeForWireText(text: string): string {
+  return text.replace(/\[\[WST_BREAK_[^\]]+\]\]/g, " ").replace(/<[^>]*>/g, "");
+}
+
+function parseBreakToken(text: string): { ms: number } | null {
+  const norm = String(text).trim();
+  const match = norm.match(/^\[\[WST_BREAK_([0-9]+)(MS|S)\]\]$/);
+  if (!match) return null;
+  const value = Number(match[1]);
+  if (Number.isNaN(value) || value <= 0) return null;
+  const unit = match[2];
+  const ms = unit === "S" ? value * 1000 : value;
+  return { ms };
+}
 
 interface GenerateParams {
   text: string;
   settings?: Partial<MVPSettings>;
   chunkTexts?: string[];
+  sanitizeReport?: AsciiSanitizeReport;
 }
 
 interface RegenParams {
@@ -30,11 +74,15 @@ function snapshotFromChunks(
   runId: string,
   chunkBuild: ReturnType<typeof buildChunks>,
   settings: MVPSettings,
-  createdAt: string
+  createdAt: string,
+  sanitizeReport?: AsciiSanitizeReport,
+  rawStats?: { chars: number; paragraphs: number }
 ): RunSnapshot {
   return {
     runId,
     createdAt,
+    sanitize: sanitizeReport,
+    rawInput: rawStats,
     input: {
       chars: chunkBuild.inputChars,
       paragraphs: chunkBuild.paragraphs,
@@ -51,24 +99,20 @@ function snapshotFromChunks(
         use_speaker_boost: false,
       },
       chunking: settings.chunking,
-      request_stitching: settings.requestStitching,
       enforce_terminal_punctuation: settings.enforceTerminalPunctuation,
       break_style: settings.breakStyle,
     },
     chunks: chunkBuild.chunks.map((chunk) => ({
       ...chunk,
-      ssml: buildChunkSSML(chunk.text, {
-        breakSeconds: settings.chunking.breakSeconds,
-        enforceTerminalPunctuation: settings.enforceTerminalPunctuation,
-        breakStyle: settings.breakStyle,
-      }),
+      payloadText: sanitizeForWireText(chunk.text),
       requestId: undefined,
       outputFile: undefined,
       elapsedMs: undefined,
       error: undefined,
       retryCount: 0,
-      kind: chunk.text.trim() === BREAK_MARKER ? "silence" : "synthesized",
-      synthesized: chunk.text.trim() !== BREAK_MARKER,
+      kind: chunk.text.trim().startsWith("[[WST_BREAK_") ? "silence" : "synthesized",
+      synthesized: !chunk.text.trim().startsWith("[[WST_BREAK_"),
+      boundary: boundaryDiagnostics(chunk.text),
     })),
     history: [],
     errors: [],
@@ -79,16 +123,20 @@ async function synthesizeAndPersistChunk(
   runId: string,
   chunk: RunSnapshot["chunks"][number],
   settings: MVPSettings,
-  requestIds: string[],
-  prevText?: string,
-  nextText?: string
+  opts?: { forceNoContext?: boolean }
 ): Promise<RunSnapshot["chunks"][number]> {
-  const isBreakOnly = chunk.text.trim() === BREAK_MARKER;
+  const forceNoContext = opts?.forceNoContext ?? false;
+  const breakInfo = parseBreakToken(chunk.text.trim().replace(/\s+/g, " "));
+  const isBreakOnly = Boolean(breakInfo);
 
   if (isBreakOnly) {
     const silenceTarget = runPath(runId, "chunks", formatChunkFilename(chunk.index));
     const logPath = runPath(runId, "logs", "break-silence.log");
-    await renderSilenceMp3(settings.chunking.breakSeconds, silenceTarget, logPath);
+    const durationSeconds =
+      breakInfo?.ms != null ? breakInfo.ms / 1000 : settings.chunking.breakSeconds;
+    // TODO REMOVE DEBUG
+    console.log("MVP_SILENCE_ONLY::", { pipelineIndex: chunk.index, previewIndex: chunk.index + 1, token: chunk.text });
+    await renderSilenceMp3(durationSeconds, silenceTarget, logPath);
 
     return {
       ...chunk,
@@ -99,6 +147,7 @@ async function synthesizeAndPersistChunk(
       error: undefined,
       kind: "silence",
       synthesized: false,
+      boundary: chunk.boundary ?? boundaryDiagnostics(chunk.text),
     };
   }
 
@@ -108,16 +157,31 @@ async function synthesizeAndPersistChunk(
 
   while (attempt < maxAttempts) {
     try {
+      // TODO REMOVE DEBUG
+      console.log("MVP_PATCH_ACTIVE::forceNoContext=", forceNoContext, "runId=", runId, "chunkIndex=", chunk.index);
       const result = await synthesizeChunkSSML({
-        ssml: chunk.ssml,
+        text: sanitizeForWireText(chunk.payloadText || chunk.text),
         settings,
-        previousRequestIds: settings.requestStitching ? requestIds : [],
-        previousText: prevText,
-        nextText,
-        requestStitching: settings.requestStitching,
+        forceNoContext,
       });
+      // TODO REMOVE DEBUG
+      console.log("MVP_TTS_CALLING::", { pipelineIndex: chunk.index, previewIndex: chunk.index + 1 });
 
       const relativePath = await writeChunkAudio(runId, chunk.index, result.audio);
+      const baseDir = process.env.MVP_RUNS_DIR ?? (process.env.VERCEL ? "/tmp/runs" : path.join(process.cwd(), "runs"));
+      const runDir = path.join(baseDir, runId);
+      const logsDir = path.join(runDir, "logs");
+      fs.mkdirSync(logsDir, { recursive: true });
+      const filePath = path.join(logsDir, `chunk-${chunk.index}-request.json`);
+      // TODO REMOVE DEBUG
+      console.log("WRITING_CHUNK_REQUEST_LOG::", filePath);
+      const requestPayloadSnapshot = {
+        request: result.payloadSnapshot,
+        requestId: result.requestId,
+        elapsedMs: result.elapsedMs,
+      };
+      fs.writeFileSync(filePath, JSON.stringify(requestPayloadSnapshot, null, 2), "utf8");
+
       const updated = {
         ...chunk,
         outputFile: relativePath,
@@ -127,11 +191,9 @@ async function synthesizeAndPersistChunk(
         error: undefined,
         kind: "synthesized",
         synthesized: true,
+        requestPayload: result.payloadSnapshot,
+        boundary: chunk.boundary ?? boundaryDiagnostics(chunk.text),
       };
-
-      if (result.requestId) {
-        requestIds.push(result.requestId);
-      }
 
       return updated;
     } catch (error) {
@@ -154,36 +216,62 @@ async function synthesizeAndPersistChunk(
     retryCount: maxAttempts,
     kind: "silence",
     synthesized: false,
+    boundary: chunk.boundary ?? boundaryDiagnostics(chunk.text),
   };
 }
 
-export async function generateRun(params: GenerateParams): Promise<RunSnapshot> {
-  const clientChunkTexts = params.chunkTexts; // optional client-provided chunk texts for contract alignment
+export async function generateRun(params: GenerateParams & { rawStats?: { chars: number; paragraphs: number } }): Promise<RunSnapshot> {
   const settings = buildDefaultSettings(params.settings);
   const runId = generateRunId();
   const createdAt = new Date().toISOString();
 
   await ensureRunFolders(runId);
   await writeInput(runId, params.text);
+  // TODO REMOVE DEBUG
+  console.log("MVP_CWD::", process.cwd());
+  // TODO REMOVE DEBUG
+  console.log("MVP_CONTEXT_CHAINING::REMOVED");
 
   const chunkResult = buildChunks(params.text, { chunking: settings.chunking });
-  const snapshot = snapshotFromChunks(runId, chunkResult, settings, createdAt);
+  const snapshot = snapshotFromChunks(
+    runId,
+    chunkResult,
+    settings,
+    createdAt,
+    params.sanitizeReport,
+    params.rawStats
+  );
 
-  const requestIds: string[] = [];
   const updatedChunks = [];
-  for (const chunk of snapshot.chunks) {
-    const prevText = chunk.index > 0 ? snapshot.chunks[chunk.index - 1]?.text : undefined;
-    const nextText =
-      chunk.index < snapshot.chunks.length - 1 ? snapshot.chunks[chunk.index + 1]?.text : undefined;
+  for (let i = 0; i < snapshot.chunks.length; i++) {
+    const chunk = snapshot.chunks[i];
+    const pipelineIndex = i;
+    const previewIndex = pipelineIndex + 1;
+    const rawForLog = chunk.text ?? (chunk as any).payloadText ?? "";
+    const norm = String(rawForLog).trim().replace(/\s+/g, " ");
+    const head = norm.slice(0, 40);
+    const tail = norm.slice(-40);
+    const isBreakToken = /^\[\[WST_BREAK_[A-Z0-9_]+\]\]$/.test(norm);
+    // TODO REMOVE DEBUG
+    console.log("MVP_CHUNK_CLASSIFY::", {
+      pipelineIndex,
+      previewIndex,
+      reason: (chunk as any).splitReason ?? (chunk as any).reason,
+      isBreakToken,
+      head,
+      tail,
+      len: norm.length,
+    });
     const updated = await synthesizeAndPersistChunk(
       runId,
       chunk,
       settings,
-      requestIds,
-      prevText,
-      nextText
+      { forceNoContext: FORCE_NO_CONTEXT }
     );
     updatedChunks.push(updated);
+    if (ttsDelayMs > 0 && i < snapshot.chunks.length - 1) {
+      await delay(ttsDelayMs);
+    }
   }
 
   const chunkFiles = updatedChunks.map((chunk) =>
@@ -217,6 +305,8 @@ export async function generateRun(params: GenerateParams): Promise<RunSnapshot> 
   };
 
   await writeRunJson(runId, finalSnapshot);
+  // TODO REMOVE DEBUG
+  console.log("WRITING_RUN_JSON::", path.join(runPath(runId, "run.json")));
   return finalSnapshot;
 }
 
@@ -238,27 +328,20 @@ export async function regenerateSelectedChunks({
     model: existing.settings.model,
     voiceId,
     chunking: existing.settings.chunking,
-    requestStitching: existing.settings.request_stitching,
     enforceTerminalPunctuation: existing.settings.enforce_terminal_punctuation,
     breakStyle: existing.settings.break_style,
   };
 
   await ensureRunFolders(runId);
 
-  const requestIds: string[] = [];
   const chunkSet = new Set(chunkIndexes);
   const regeneratedChunks = [];
 
   for (let i = 0; i < existing.chunks.length; i++) {
     const chunk = existing.chunks[i];
-    const prevText = i > 0 ? existing.chunks[i - 1]?.text : undefined;
-    const nextText = i < existing.chunks.length - 1 ? existing.chunks[i + 1]?.text : undefined;
 
     if (!chunkSet.has(chunk.index)) {
       regeneratedChunks.push(chunk);
-      if (chunk.requestId) {
-        requestIds.push(chunk.requestId);
-      }
       continue;
     }
 
@@ -266,13 +349,11 @@ export async function regenerateSelectedChunks({
       runId,
       chunk,
       settings,
-      requestIds,
-      prevText,
-      nextText
+      { forceNoContext: FORCE_NO_CONTEXT }
     );
     regeneratedChunks.push(updated);
-    if (updated.requestId) {
-      requestIds.push(updated.requestId);
+    if (ttsDelayMs > 0 && i < existing.chunks.length - 1) {
+      await delay(ttsDelayMs);
     }
   }
 

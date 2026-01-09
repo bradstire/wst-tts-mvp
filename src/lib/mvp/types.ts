@@ -1,3 +1,4 @@
+import type { AsciiSanitizeReport } from "./sanitizeAscii";
 export const BREAK_MARKER = "[[WST_BREAK_1S]]";
 
 export type SplitReason = "PARA" | "SENTENCE" | "CLAUSE" | "SPACE" | "HARD";
@@ -22,7 +23,7 @@ export interface ChunkBuildResult {
 export type BreakStyle = "keep" | "strip_terminal_before_break";
 
 export interface MVPSettings {
-  model: "eleven_multilingual_v2" | "eleven_turbo_v2";
+  model: "eleven_multilingual_v2" | "eleven_turbo_v2" | "eleven_v3";
   voiceId: string;
   chunking: {
     target: number;
@@ -31,13 +32,12 @@ export interface MVPSettings {
     lookback: number;
     breakSeconds: number;
   };
-  requestStitching: boolean;
   enforceTerminalPunctuation: boolean;
   breakStyle: BreakStyle;
 }
 
 export interface RunChunkRecord extends ChunkPreview {
-  ssml: string;
+  payloadText: string;
   outputFile?: string;
   requestId?: string;
   elapsedMs?: number;
@@ -45,6 +45,30 @@ export interface RunChunkRecord extends ChunkPreview {
   retryCount?: number;
   kind?: "synthesized" | "silence";
   synthesized?: boolean;
+  requestPayload?: {
+    model_id: string;
+    voice_id: string;
+    voice_settings: {
+      stability: number;
+      similarity_boost: number;
+      style: number;
+      use_speaker_boost: boolean;
+    };
+    text_len: number;
+    text_sha256: string;
+    context?: {
+      previous_request_ids?: string[];
+      previous_text?: string;
+      next_text?: string;
+    };
+  };
+  boundary?: {
+    first20: string;
+    last20: string;
+    startsWithPunct: boolean;
+    endsWithTerminalPunct: boolean;
+    startsWithConnectorWord: boolean;
+  };
 }
 
 export interface RunConcatInfo {
@@ -55,6 +79,11 @@ export interface RunConcatInfo {
 export interface RunSnapshot {
   runId: string;
   createdAt: string;
+  sanitize?: AsciiSanitizeReport;
+  rawInput?: {
+    chars: number;
+    paragraphs: number;
+  };
   input: {
     chars: number;
     paragraphs: number;
@@ -71,7 +100,6 @@ export interface RunSnapshot {
       use_speaker_boost: boolean;
     };
     chunking: MVPSettings["chunking"];
-    request_stitching: boolean;
     enforce_terminal_punctuation: boolean;
     break_style: BreakStyle;
   };
