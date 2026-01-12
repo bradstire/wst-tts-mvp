@@ -57,7 +57,7 @@ export async function synthesizeChunkSSML({
 
   const safeText = String(text).replace(/<[^>]*>/g, "");
   const stability =
-    MVP_MODEL_ID === "eleven_v3" ? (0.5 as const) : LOCKED_VOICE_SETTINGS.stability;
+    MVP_MODEL_ID === "eleven_v3" ? (1.0 as const) : LOCKED_VOICE_SETTINGS.stability;
   const body: Record<string, unknown> = {
     text: safeText,
     model_id: MVP_MODEL_ID,
