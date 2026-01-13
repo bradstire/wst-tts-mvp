@@ -17,6 +17,8 @@ import type { AsciiSanitizeReport } from "./sanitizeAscii";
 import { buildDefaultSettings, generateRunId, hashVoiceId } from "./utils";
 import { synthesizeChunkSSML } from "./elevenlabs";
 import { setTimeout as delay } from "node:timers/promises";
+import { buildBreakPlan, ensureBreakSlices, summarizeBreakPlan } from "./breakPlan";
+import { ensureSilenceMaster } from "./silenceMaster";
 
 const ttsDelayMs = Number(process.env.MVP_TTS_DELAY_MS ?? "0") || 0;
 const ENV_FORCE_NO_CONTEXT = process.env.MVP_FORCE_NO_CONTEXT === "1";
@@ -175,8 +177,12 @@ async function synthesizeAndPersistChunk(
       const filePath = path.join(logsDir, `chunk-${chunk.index}-request.json`);
       // TODO REMOVE DEBUG
       console.log("WRITING_CHUNK_REQUEST_LOG::", filePath);
+      const ttdStabilityValue = result.payloadSnapshot.body_keys.includes("ttd_stability")
+        ? result.payloadSnapshot.voice_settings.stability ?? null
+        : null;
       const requestPayloadSnapshot = {
         request: result.payloadSnapshot,
+        ttd_stability_value: ttdStabilityValue,
         requestId: result.requestId,
         elapsedMs: result.elapsedMs,
       };
@@ -274,9 +280,34 @@ export async function generateRun(params: GenerateParams & { rawStats?: { chars:
     }
   }
 
-  const chunkFiles = updatedChunks.map((chunk) =>
+  let chunkFiles = updatedChunks.map((chunk) =>
     runPath(runId, chunk.outputFile || path.join("chunks", formatChunkFilename(chunk.index)))
   );
+
+  // Post-TTS break injection (durations only; no other behavior changes)
+  const dryBreakReport = process.env.MVP_BREAK_PLAN_DRY_RUN === "1";
+  const masterPath = ensureSilenceMaster();
+  console.log(`MVP_SILENCE_MASTER:: path=${masterPath} exists=true`);
+  const breakPlan = await buildBreakPlan(
+    runId,
+    { ...snapshot, chunks: updatedChunks },
+    dryBreakReport,
+    masterPath
+  );
+  console.log("MVP_BREAK_INJECTION::POST_TTS_ONLY enabled=true");
+
+  if (breakPlan.breaks.length > 0 && !dryBreakReport) {
+    const silenceMap = await ensureBreakSlices(runId, breakPlan, masterPath);
+    chunkFiles = updatedChunks.map((chunk, idx) => {
+      if (chunk.kind === "silence" && silenceMap[idx]) {
+        return silenceMap[idx];
+      }
+      return runPath(runId, chunk.outputFile || path.join("chunks", formatChunkFilename(chunk.index)));
+    });
+  }
+
+  // Log summary
+  console.log(summarizeBreakPlan(breakPlan));
   const fullOutput = runPath(runId, "FULL.mp3");
   const ffmpegLog = runPath(runId, "logs", "concat.log");
   const method = await concatMp3Files(chunkFiles, fullOutput, ffmpegLog);
@@ -360,9 +391,32 @@ export async function regenerateSelectedChunks({
   const chunkFiles = regeneratedChunks.map((chunk) =>
     runPath(runId, chunk.outputFile || path.join("chunks", formatChunkFilename(chunk.index)))
   );
+  const dryBreakReport = process.env.MVP_BREAK_PLAN_DRY_RUN === "1";
+  const masterPath = ensureSilenceMaster();
+  console.log(`MVP_SILENCE_MASTER:: path=${masterPath} exists=true`);
+  const breakPlan = await buildBreakPlan(
+    runId,
+    { ...existing, chunks: regeneratedChunks },
+    dryBreakReport,
+    masterPath
+  );
+  console.log("MVP_BREAK_INJECTION::POST_TTS_ONLY enabled=true");
+
+  let finalChunkFiles = chunkFiles;
+  if (breakPlan.breaks.length > 0 && !dryBreakReport) {
+    const masterPath = await ensureSilenceMaster();
+    const silenceMap = await ensureBreakSlices(runId, breakPlan, masterPath);
+    finalChunkFiles = regeneratedChunks.map((chunk, idx) => {
+      if (chunk.kind === "silence" && silenceMap[idx]) {
+        return silenceMap[idx];
+      }
+      return runPath(runId, chunk.outputFile || path.join("chunks", formatChunkFilename(chunk.index)));
+    });
+  }
+  console.log(summarizeBreakPlan(breakPlan));
   const fullOutput = runPath(runId, "FULL.mp3");
   const ffmpegLog = runPath(runId, "logs", "concat.log");
-  const method = await concatMp3Files(chunkFiles, fullOutput, ffmpegLog);
+  const method = await concatMp3Files(finalChunkFiles, fullOutput, ffmpegLog);
 
   const usedBreakSilence = regeneratedChunks
     .filter((c) => c.kind === "silence" && c.text.trim() === BREAK_MARKER)
